@@ -1,56 +1,70 @@
 # SeatLedger
 
-A workshop registration API that handles a last-seat race, lost responses and a FIFO waitlist. Built with Python, FastAPI and SQLite.
+Robotik kulübünün atölyesinde son bir yer kaldı. İki kişi aynı anda kayıt düğmesine basarsa ne olur?
 
-**Türkçe** · Bir öğrenci kulübünün kontenjanı dolduğunda kalan başvurular sıraya alınır. İptalde en eski bekleyen kişi yerleşir. İnternet kesilip aynı istek tekrarlandığında ikinci kayıt oluşmaz.
+SeatLedger, ilk kaydı onaylıyor ve diğer kişiyi yedek listeye alıyor. Biri kaydını iptal ederse sıranın başındaki kişi otomatik olarak yerleşiyor. Başvuruların sırasını veritabanına hangi sırayla yazıldıkları belirliyor.
 
-## Try a real HTTP race
+Proje Python, FastAPI ve SQLite kullanıyor.
 
-Use Python 3.14 from the repository root. The demo creates a temporary database, starts a loopback server, sends 50 requests with 16 workers and shuts it down.
+## Bilgisayarda deneme
+
+Python 3.14 ile proje klasöründe şu komutları çalıştırabilirsin.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 python demo.py
-python -m pytest -q
 ```
 
-| Checkpoint | Confirmed | Waiting | Seats left |
-| --- | ---: | ---: | ---: |
-| 50 requests for 5 places | 5 | 45 | 0 |
-| One client retries | 5 | 45 | 0 |
-| A confirmed guest cancels | 5 | 44 | 0 |
+[Örnek uygulama](demo.py) geçici bir veritabanı açıp 16 iş parçacığıyla 5 kişilik bir atölyeye 50 başvuru gönderiyor. Ardından bir başvuruyu tekrarlıyor ve kayıtlı bir kişinin kaydını iptal ediyor.
 
-The demo checks the first totals, receipt equality and the promoted ID. This is a synthetic correctness check. It makes no throughput claim.
+| İşlem | Kayıtlı | Yedek |
+| --- | ---: | ---: |
+| 50 başvuru geldi | 5 | 45 |
+| Aynı başvuru tekrar gönderildi | 5 | 45 |
+| Bir kişi kaydını iptal etti | 5 | 44 |
 
-## Explore the API
+Son satırda kayıtlı kişi sayısı hâlâ 5. Boşalan yere ilk yedek geçti. Bu örnek kontenjanın aşılmadığını kontrol ediyor. Sunucunun saniyede kaç istek kaldıracağını ölçmüyor.
 
-Start `python -m uvicorn seatledger.api:app` and open [the API explorer](http://127.0.0.1:8000/docs). With a fresh database, run the following in a second terminal. Replace numeric IDs with returned IDs if you already created events.
+## API'yi kullanma
+
+```sh
+python -m uvicorn seatledger.api:app
+```
+
+[API sayfasını](http://127.0.0.1:8000/docs) açabilir veya ikinci bir terminalde aşağıdaki örneği deneyebilirsin. Örnek boş bir veritabanıyla başlıyor. Daha önce kayıt eklediysen komutlardaki numaraları sunucunun döndürdüğü kimliklerle değiştir.
 
 ```sh
 base=http://127.0.0.1:8000
-curl -s "$base/events" -H 'Content-Type: application/json' -d '{"name":"Robotics","capacity":1}'
-for person in ada mert ada; do
+curl -s "$base/events" -H 'Content-Type: application/json' -d '{"name":"Robotik Atölyesi","capacity":1}'
+
+for kisi in ada mert ada; do
   curl -s "$base/events/1/registrations" -H 'Content-Type: application/json' \
-    -H "Idempotency-Key: lab1-$person" -d "{\"participant\":\"$person\"}"
+    -H "Idempotency-Key: atolye-$kisi" -d "{\"participant\":\"$kisi\"}"
 done
+
 curl -s -X DELETE "$base/registrations/1"
 curl -s "$base/registrations/2"
 curl -s "$base/events/1"
 ```
 
-## Why the queue stays consistent
+Ada kaydoluyor, Mert yedekte kalıyor. Ada'nın ikinci isteği yeni bir kayıt açmıyor. Ada kaydını iptal edince Mert'in durumu `waiting` yerine `confirmed` oluyor.
 
-- A connection per operation takes a SQLite `BEGIN IMMEDIATE` write lock before checking capacity. The next writer observes the previous commit. A partial unique index prevents duplicate active participants in one event.
-- Registration and its receipt commit together. A repeated key with the same event and participant returns the original 201 response and `Idempotency-Replayed: true`. Reuse with different input returns 409. Event creation has no replay guarantee.
-- A receipt describes the past. A waitlisted guest can later be confirmed. Read `GET /registrations/{id}` for live state. A new registration after cancellation needs a fresh key.
-- The release and promotion share a transaction. Queue order follows successful insertion order, which may differ from network arrival order. A repeated deletion cannot free another seat.
+## Aynı istek iki kez gelirse
 
-See [the transaction code](seatledger/store.py), [HTTP layer](seatledger/api.py) and [concurrency tests](tests/test_api.py). The retry design draws on [AWS Builders' Library](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/).
+Kayıt tamamlanıp yanıt telefona ulaşmadan bağlantı kesilebilir. İstemci aynı etkinlik, katılımcı ve `Idempotency-Key` ile tekrar denediğinde API ilk yanıtı geri gönderiyor. Anahtar farklı bir başvuruda kullanılırsa `409` hatası dönüyor.
 
-## Scope
+İlk yanıt ile güncel durum farklı olabilir. Örneğin Mert yedekten asıl listeye geçtikten sonra ilk başvurusunu tekrarlarsa yine ilk yanıtını alır. Güncel durum için `GET /registrations/2` kullanılır. İptalden sonra yeniden başvurmak için yeni bir anahtar gerekir.
 
-This is a local teaching service. Keep it on loopback and use fictional participant IDs. It has no authentication, authorization or receipt expiration. SQLite serializes all writers, including unrelated events. Before a public rollout, enforce ownership, define a retention policy and measure lock contention. For higher write concurrency, consider per-event row locking in PostgreSQL and rerun the race tests.
+## Son yer nasıl korunuyor?
 
-The initial implementation and tests were generated with OpenAI Codex.
+[Veritabanı kodunda](seatledger/store.py) kontenjana bakmadan önce `BEGIN IMMEDIATE` ile yazma işlemi başlıyor. Böylece iki başvuru aynı boş yeri kullanamıyor. İptal ve yedekten yerleştirme de aynı işlem içinde yapılıyor.
+
+SQLite aynı anda tek bir yazara izin verdiği için farklı etkinliklerin kayıtları da birbirini bekleyebilir. Projede kullanıcı girişi ve yetki kontrolü yok. Yerel denemelerde örnek katılımcı kodları kullan.
+
+```sh
+python -m pytest -q
+```
+
+[Eşzamanlı kayıt ve iptal testleri](tests/test_api.py) · [API kodu](seatledger/api.py) · [AWS'nin tekrarlanan isteklerle ilgili yazısı](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)

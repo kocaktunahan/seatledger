@@ -14,7 +14,7 @@ def client(tmp_path):
 
 
 def create(client, capacity=1):
-    response = client.post("/events", json={"name": "Robotics lab", "capacity": capacity})
+    response = client.post("/events", json={"name": "Robotik Atölyesi", "capacity": capacity})
     assert response.status_code == 201
     return response.json()["id"]
 
@@ -34,7 +34,7 @@ def test_fifo_skips_cancelled_and_release_is_idempotent(client):
     assert client.delete(path).json()["promoted"] is None
     assert client.get(f"/registrations/{d['id']}").json()["state"] == "waiting"
     assert client.get(f"/events/{event}").json()["waiting"] == 1
-    assert book(client, event, "c").json() == c  # historical receipt
+    assert book(client, event, "c").json() == c  # İlk yanıt, güncel durumdan farklı olabilir.
     assert client.get(f"/registrations/{c['id']}").json()["state"] == "confirmed"
     assert book(client, event, "a", "new-key").json()["state"] == "waiting"
 

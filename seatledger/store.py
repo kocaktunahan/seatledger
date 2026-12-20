@@ -1,4 +1,4 @@
-"""SQLite persistence. Every state transition commits as a single unit."""
+"""Her kayıt veya iptal, ilgili değişikliklerle birlikte tek işlemde kaydedilir."""
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -6,11 +6,11 @@ from pathlib import Path
 
 
 class Conflict(Exception):
-    """A key was reused or a participant is already registered."""
+    """Anahtar başka bir istekte kullanılmış veya katılımcı zaten kayıtlı."""
 
 
 class Missing(Exception):
-    """An event or registration does not exist."""
+    """Etkinlik veya kayıt bulunamadı."""
 
 
 SCHEMA = """
@@ -47,7 +47,7 @@ class Ledger:
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys = ON")
-            # Reserve the write lock BEFORE reading capacity or checking receipts.
+            # İki başvuru son yeri aynı anda görmesin diye önce yazma kilidini al.
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
@@ -65,7 +65,7 @@ class Ledger:
     def _event(db, event_id):
         event = db.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
         if event is None:
-            raise Missing("Event not found")
+            raise Missing("Etkinlik bulunamadı.")
         return dict(event)
 
     def create_event(self, name, capacity):
@@ -96,7 +96,7 @@ class Ledger:
             ).fetchone()
             if receipt:
                 if (event_id, participant) != (receipt["event_id"], receipt["participant"]):
-                    raise Conflict("Idempotency key already used for a different request")
+                    raise Conflict("Bu anahtar daha önce farklı bir başvuruda kullanılmış.")
                 return json.loads(receipt["response"]), True
 
             taken = db.execute(
@@ -111,7 +111,7 @@ class Ledger:
                 )
             except sqlite3.IntegrityError as error:
                 if error.sqlite_errorname == "SQLITE_CONSTRAINT_UNIQUE":
-                    raise Conflict("Participant already registered") from error
+                    raise Conflict("Katılımcının bu etkinlikte zaten bir kaydı var.") from error
                 raise
             body = {"id": result.lastrowid, "event_id": event_id, "state": state}
             db.execute(
@@ -127,7 +127,7 @@ class Ledger:
             (registration_id,),
         ).fetchone()
         if row is None:
-            raise Missing("Registration not found")
+            raise Missing("Kayıt bulunamadı.")
         return dict(row)
 
     def status(self, registration_id):
@@ -141,7 +141,7 @@ class Ledger:
                        (registration_id,))
             promoted = None
             if row["state"] == "confirmed":
-                # IDs reflect serialized insertion order. Cancelled rows stay in history.
+                # Kayıt numaraları başvuru sırasını gösterir. İptal edilen kayıtlar silinmez.
                 first = db.execute(
                     """SELECT id FROM registrations WHERE event_id = ?
                        AND state = 'waiting' ORDER BY id LIMIT 1""", (row["event_id"],)

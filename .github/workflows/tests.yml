@@ -1,4 +1,4 @@
-name: Tests
+name: Kayıt ve yedek liste testleri
 on: [push, pull_request]
 permissions:
   contents: read

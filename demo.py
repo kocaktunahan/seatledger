@@ -1,4 +1,4 @@
-"""Run a local HTTP race against a disposable ledger using only the standard library."""
+"""Geçici bir veritabanıyla aynı anda gelen atölye başvurularını dene."""
 import json
 import os
 import socket
@@ -29,26 +29,28 @@ def run(base):
         except URLError:
             time.sleep(0.05)
     else:
-        raise RuntimeError("Server did not start")
+        raise RuntimeError("Sunucu başlatılamadı.")
 
-    event = request("/events", {"name": "Campus Robotics", "capacity": 5})
+    event = request("/events", {"name": "Robotik Atölyesi", "capacity": 5})
     path = f"/events/{event['id']}"
 
     def sign_up(i):
-        return request(path + "/registrations", {"participant": f"student-{i}"}, f"attempt-{i}")
+        return request(path + "/registrations", {"participant": f"ogrenci-{i}"}, f"basvuru-{i}")
 
     with ThreadPoolExecutor(max_workers=16) as pool:
         receipts = list(pool.map(sign_up, range(50)))
     counts = Counter(row["state"] for row in receipts)
     assert counts == {"confirmed": 5, "waiting": 45}
-    print("50 requests, 16 workers:", dict(counts))
+    print(f"50 başvuru sonunda {counts['confirmed']} kişi kayıtlı, {counts['waiting']} kişi yedekte.")
     assert sign_up(0) == receipts[0]
-    print("Retry returned the same receipt.")
+    print("Aynı başvuru tekrar gönderildiğinde ilk yanıt döndü.")
     oldest = min(row["id"] for row in receipts if row["state"] == "waiting")
     seat = next(row["id"] for row in receipts if row["state"] == "confirmed")
     result = request(f"/registrations/{seat}", method="DELETE")
     assert result["promoted"] == oldest
-    print("After cancellation:", request(path))
+    summary = request(path)
+    assert (summary["confirmed"], summary["waiting"], summary["available"]) == (5, 44, 0)
+    print(f"Bir iptalden sonra {summary['confirmed']} kişi kayıtlı, {summary['waiting']} kişi yedekte.")
 
 
 if __name__ == "__main__":

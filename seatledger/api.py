@@ -1,4 +1,4 @@
-"""Local workshop booking API. Start with 'python -m uvicorn seatledger.api:app'."""
+"""Atölye kayıtlarını ve yedek listesini yöneten API."""
 import os
 import sqlite3
 from contextlib import asynccontextmanager
@@ -17,8 +17,8 @@ class Payload(BaseModel):
 
 
 class EventInput(Payload):
-    name: str = Field(min_length=1, max_length=120)
-    capacity: int = Field(ge=1, le=100_000)
+    name: str = Field(title="Etkinlik adı", min_length=1, max_length=120)
+    capacity: int = Field(title="Kontenjan", ge=1, le=100_000)
 
 
 class Event(EventInput):
@@ -32,7 +32,7 @@ class Summary(Event):
 
 
 class Signup(Payload):
-    participant: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    participant: str = Field(title="Katılımcı kodu", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 class Registration(BaseModel):
@@ -57,7 +57,7 @@ def create_app(path: Path) -> FastAPI:
 
     api = FastAPI(
         title="SeatLedger", version="1.0.0", lifespan=lifespan,
-        description="Local workshop demo. Use fictional participant IDs. No authentication.",
+        description="Kontenjan dolduğunda başvurular yedek listeye eklenir. Kullanıcı girişi yoktur. Denemeler için örnek katılımcı kodları kullanın.",
     )
 
     @api.exception_handler(Missing)
@@ -68,37 +68,38 @@ def create_app(path: Path) -> FastAPI:
     @api.exception_handler(sqlite3.OperationalError)
     async def storage_error(_request, error):
         if getattr(error, "sqlite_errorname", "") in {"SQLITE_LOCKED", "SQLITE_BUSY"}:
-            return JSONResponse({"detail": "Database busy"}, status_code=503,
+            return JSONResponse({"detail": "Veritabanı meşgul. Bir saniye sonra tekrar deneyin."}, status_code=503,
                                 headers={"Retry-After": "1"})
         raise error
 
-    @api.post("/events", status_code=201)
+    @api.post("/events", status_code=201, summary="Etkinlik oluştur")
     def create_event(body: EventInput) -> Event:
         return ledger.create_event(body.name, body.capacity)
 
-    @api.get("/events/{event_id}")
+    @api.get("/events/{event_id}", summary="Kontenjan ve yedek listesindeki kişi sayısını göster")
     def event_summary(event_id: int) -> Summary:
         return ledger.summary(event_id)
 
     @api.post("/events/{event_id}/registrations", status_code=201,
-              responses={409: {"description": "Duplicate participant or key conflict"}})
+              summary="Etkinliğe kaydol",
+              responses={409: {"description": "Katılımcı zaten kayıtlı veya anahtar başka bir başvuruda kullanılmış."}})
     def register(
         event_id: int, body: Signup, response: Response,
-        idempotency_key: Annotated[str, Header(pattern=r"^[a-zA-Z0-9._:-]{1,128}$")],
+        idempotency_key: Annotated[str, Header(description="Her yeni başvuru için farklı bir anahtar kullanın.", pattern=r"^[a-zA-Z0-9._:-]{1,128}$")],
     ) -> Registration:
-        """Replay the original receipt when the same key and payload are retried."""
+        """Aynı anahtar, etkinlik ve katılımcıyla tekrar başvurulduğunda ilk yanıtı döndürür."""
         result, replay = ledger.register(event_id, body.participant, idempotency_key)
         response.headers["Idempotency-Replayed"] = str(replay).lower()
         return result
 
-    @api.get("/registrations/{registration_id}")
+    @api.get("/registrations/{registration_id}", summary="Kaydın güncel durumunu göster")
     def status(registration_id: int) -> Registration:
-        """Return current state, including changes since the original receipt."""
+        """Kayıt onaylandıysa confirmed, yedek listedeyse waiting, iptal edildiyse cancelled döner."""
         return ledger.status(registration_id)
 
-    @api.delete("/registrations/{registration_id}")
+    @api.delete("/registrations/{registration_id}", summary="Kaydı iptal et")
     def cancel(registration_id: int) -> Cancellation:
-        """Release a seat at most once. Promote the oldest waiting registration."""
+        """Yer açılırsa ilk yedek kaydolur. Aynı iptali tekrarlamak ikinci bir yer açmaz."""
         return ledger.cancel(registration_id)
 
     return api
